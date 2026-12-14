@@ -77,38 +77,57 @@ Tugas Utama:
 `;
 
 async function askGroq(prompt) {
-    const models = [
-        process.env.GROQ_MODEL,
-        'llama-3.1-8b-instant',
-        'meta-llama/llama-4-scout-17b-16e-instruct',
-        'qwen/qwen3-32b',
-        'gemma2-9b-it'
-    ].filter(Boolean);
+    try {
+        // 1. Ambil daftar model aktif langsung dari akun Groq kamu
+        const modelsResponse = await groq.models.list();
+        const allModels = modelsResponse.data || [];
 
-    for (const modelName of models) {
-        try {
-            const chatCompletion = await groq.chat.completions.create({
-                messages: [
-                    { role: 'system', content: SYSTEM_INSTRUCTION },
-                    { role: 'user', content: prompt }
-                ],
-                model: modelName,
-                temperature: 0.7,
-                max_tokens: 512,
-            });
+        // 2. Filter hanya model chat teks (abaikan model suara/whisper, tts, & guard)
+        const chatModels = allModels
+            .map(m => m.id)
+            .filter(id =>
+                !id.toLowerCase().includes('whisper') &&
+                !id.toLowerCase().includes('guard') &&
+                !id.toLowerCase().includes('tts') &&
+                !id.toLowerCase().includes('safeguard')
+            );
 
-            return chatCompletion.choices[0]?.message?.content || 'Waduh bre, otak AI lagi kosong nih. Coba tanya lagi ya!';
-        } catch (error) {
-            if (error?.status === 404 || error?.error?.error?.code === 'model_not_found') {
-                console.warn(`[GROQ] Model ${modelName} tidak tersedia, mencoba model cadangan...`);
+        // Prioritaskan variabel GROQ_MODEL jika diset, lalu urutkan model populer di atas
+        const preferredOrder = [
+            process.env.GROQ_MODEL,
+            ...chatModels.filter(id => id.includes('llama') || id.includes('qwen') || id.includes('gpt') || id.includes('gemma')),
+            ...chatModels
+        ].filter(Boolean);
+
+        // Hapus duplikat
+        const uniqueModels = [...new Set(preferredOrder)];
+
+        // 3. Coba gunakan model pertama yang berhasil merespon
+        for (const modelName of uniqueModels) {
+            try {
+                const chatCompletion = await groq.chat.completions.create({
+                    messages: [
+                        { role: 'system', content: SYSTEM_INSTRUCTION },
+                        { role: 'user', content: prompt }
+                    ],
+                    model: modelName,
+                    temperature: 0.7,
+                    max_tokens: 512,
+                });
+
+                console.log(`[GROQ] Berhasil menggunakan model: ${modelName}`);
+                return chatCompletion.choices[0]?.message?.content || 'Waduh bre, otak AI lagi kosong nih. Coba tanya lagi ya!';
+            } catch (err) {
+                console.warn(`[GROQ] Model ${modelName} dilewati (${err?.error?.error?.code || err.status})`);
                 continue;
             }
-            console.error('Error Groq AI:', error);
-            return 'Waduh bre, sistem Frenzz lagi agak ngelag nih. Coba panggil lagi bentar ya atau langsung tag Admin Frenzz Store!';
         }
-    }
 
-    return 'Waduh bre, semua model AI sedang tidak dapat diakses. Cek kembali pengaturan API Key Groq ya!';
+        return 'Waduh bre, tidak ada model chat yang aktif di akun Groq saat ini.';
+    } catch (error) {
+        console.error('Error Groq AI:', error);
+        return 'Waduh bre, gagal terhubung ke server Groq AI. Pastikan GROQ_API_KEY di Railway Variables sudah benar ya!';
+    }
 }
 
 // ==========================================
