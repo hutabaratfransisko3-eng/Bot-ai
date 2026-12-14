@@ -1,7 +1,7 @@
 {
   "name": "bot-wa-frenzz-store",
   "version": "1.0.0",
-  "description": "AI Agent WhatsApp Bot untuk RTM GTA SAMP FRENZZ STORE (Groq AI)",
+  "description": "AI Agent WhatsApp Bot untuk RTM GTA SAMP FRENZZ STORE (Groq AI + Web QR)",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
@@ -9,7 +9,7 @@
   "dependencies": {
     "groq-sdk": "^0.8.0",
     "@whiskeysockets/baileys": "^6.7.9",
-    "qrcode-terminal": "^0.12.0",
+    "qrcode": "^1.5.4",
     "pino": "^9.5.0"
   },
   "engines": {
