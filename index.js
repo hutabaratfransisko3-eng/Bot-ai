@@ -27,9 +27,10 @@ if (!fs.existsSync(AUTH_FOLDER)) {
     fs.mkdirSync(AUTH_FOLDER, { recursive: true });
 }
 
-// Variabel global untuk menyimpan QR & status koneksi web
+// Variabel global untuk QR, status koneksi, dan anti-looping pesan bot
 let latestQR = '';
 let isConnected = false;
+const sentMessageIds = new Set();
 
 // ==========================================
 // FUNGSI DATABASE GRUP (/setgrub)
@@ -163,6 +164,16 @@ async function startBot() {
         syncFullHistory: false
     });
 
+    // Helper kirim pesan agar ID balasan bot tercatat (mencegah bot membalas dirinya sendiri)
+    async function replySafe(jid, content, options = {}) {
+        const sent = await sock.sendMessage(jid, content, options);
+        if (sent?.key?.id) {
+            sentMessageIds.add(sent.key.id);
+            setTimeout(() => sentMessageIds.delete(sent.key.id), 60000);
+        }
+        return sent;
+    }
+
     sock.ev.on('creds.update', saveCreds);
 
     sock.ev.on('connection.update', (update) => {
@@ -212,7 +223,7 @@ async function startBot() {
 
                     const aiGreeting = await askGroq(promptWelcome);
 
-                    await sock.sendMessage(groupId, {
+                    await replySafe(groupId, {
                         text: aiGreeting,
                         mentions: [participant]
                     });
@@ -230,39 +241,49 @@ async function startBot() {
         if (type !== 'notify') return;
 
         const msg = messages[0];
-        if (!msg.message || msg.key.fromMe) return;
+        if (!msg.message) return;
+
+        // Abaikan jika pesan ini adalah balasan yang baru saja dikirim oleh bot sendiri
+        if (msg.key.id && sentMessageIds.has(msg.key.id)) return;
 
         const remoteJid = msg.key.remoteJid;
         const isGroup = remoteJid.endsWith('@g.us');
 
         if (!isGroup) return;
 
+        const messageContent = msg.message.ephemeralMessage?.message || msg.message;
         const text =
-            msg.message.conversation ||
-            msg.message.extendedTextMessage?.text ||
-            msg.message.imageMessage?.caption ||
-            msg.message.videoMessage?.caption ||
+            messageContent.conversation ||
+            messageContent.extendedTextMessage?.text ||
+            messageContent.imageMessage?.caption ||
+            messageContent.videoMessage?.caption ||
             '';
 
         if (!text) return;
 
-        const senderJid = msg.key.participant || msg.participant;
-        const senderNumber = senderJid ? senderJid.split('@')[0] : '';
         const trimmedText = text.trim();
         const lowerText = trimmedText.toLowerCase();
 
         // ------------------------------------------
-        // FITUR /setgrub & /unsetupgrup (KHUSUS ADMIN GRUP / OWNER)
+        // FITUR /setgrub & /unsetupgrup
+        // (Berjalan baik dari nomor bot sendiri, Admin Grup, maupun Owner)
         // ------------------------------------------
         if (lowerText === '/setgrub' || lowerText === '/unsetupgrup') {
             try {
                 const metadata = await sock.groupMetadata(remoteJid);
-                const participantData = metadata.participants.find(p => p.id === senderJid);
-                const isGroupAdmin = participantData?.admin === 'admin' || participantData?.admin === 'superadmin';
-                const isOwner = OWNER_NUMBERS.includes(senderNumber);
+                const senderJid = msg.key.participant || msg.participant || '';
+                const senderNumber = senderJid.split('@')[0].split(':')[0];
 
-                if (!isGroupAdmin && !isOwner) {
-                    await sock.sendMessage(remoteJid, {
+                const isBotItself = msg.key.fromMe === true;
+                const isOwner = OWNER_NUMBERS.includes(senderNumber);
+                const isGroupAdmin = metadata.participants.some(p => {
+                    const pNum = p.id.split('@')[0].split(':')[0];
+                    return (p.id === senderJid || pNum === senderNumber) &&
+                           (p.admin === 'admin' || p.admin === 'superadmin');
+                });
+
+                if (!isBotItself && !isGroupAdmin && !isOwner) {
+                    await replySafe(remoteJid, {
                         text: '❌ Perintah ini hanya bisa digunakan oleh *Admin Grup* atau *Owner*.'
                     }, { quoted: msg });
                     return;
@@ -272,11 +293,12 @@ async function startBot() {
                     if (!ALLOWED_GROUPS.includes(remoteJid)) {
                         ALLOWED_GROUPS.push(remoteJid);
                         saveAllowedGroups(ALLOWED_GROUPS);
-                        await sock.sendMessage(remoteJid, {
+                        console.log('[DB] Grup berhasil ditambahkan:', remoteJid);
+                        await replySafe(remoteJid, {
                             text: `✅ *Berhasil Set Grup!*\n\nGrup *${metadata.subject}* sekarang aktif untuk *Agen AI Frenzz*.\n\n• Member baru akan disambut otomatis.\n• Panggil AI dengan ketik: *Frenzz <pertanyaan>* (contoh: _Frenzz berapa 1 + 1?_)`
                         }, { quoted: msg });
                     } else {
-                        await sock.sendMessage(remoteJid, {
+                        await replySafe(remoteJid, {
                             text: `ℹ️ Grup *${metadata.subject}* sudah terdaftar sebelumnya.`
                         }, { quoted: msg });
                     }
@@ -284,19 +306,20 @@ async function startBot() {
                     if (ALLOWED_GROUPS.includes(remoteJid)) {
                         ALLOWED_GROUPS = ALLOWED_GROUPS.filter(id => id !== remoteJid);
                         saveAllowedGroups(ALLOWED_GROUPS);
-                        await sock.sendMessage(remoteJid, {
+                        console.log('[DB] Grup dihapus:', remoteJid);
+                        await replySafe(remoteJid, {
                             text: `🗑️ *Grup Dinonaktifkan!*\nAgen AI Frenzz tidak akan aktif lagi di grup ini.`
                         }, { quoted: msg });
                     } else {
-                        await sock.sendMessage(remoteJid, {
+                        await replySafe(remoteJid, {
                             text: `ℹ️ Grup ini memang belum terdaftar.`
                         }, { quoted: msg });
                     }
                 }
             } catch (err) {
                 console.error('[SETGRUB ERROR]', err);
-                await sock.sendMessage(remoteJid, {
-                    text: '⚠️ Gagal memproses perintah. Pastikan bot memiliki akses membaca info grup.'
+                await replySafe(remoteJid, {
+                    text: '⚠️ Gagal memproses perintah: ' + err.message
                 }, { quoted: msg });
             }
             return;
@@ -309,12 +332,13 @@ async function startBot() {
 
         // ------------------------------------------
         // DETEKSI PANGGILAN NAMA "FRENZZ", MENTION, ATAU REPLY
+        // (Sekarang juga merespon jika diketik dari nomor bot itu sendiri!)
         // ------------------------------------------
         const botJid = sock.user.id.split(':')[0] + '@s.whatsapp.net';
-        const contextInfo = msg.message.extendedTextMessage?.contextInfo;
+        const contextInfo = messageContent.extendedTextMessage?.contextInfo;
         const mentionedJids = contextInfo?.mentionedJid || [];
         const isMentioned = mentionedJids.includes(botJid);
-        const isRepliedToBot = contextInfo?.participant === botJid;
+        const isRepliedToBot = contextInfo?.participant === botJid && !msg.key.fromMe;
 
         const isCalledByName = /^frenzz\b/i.test(trimmedText);
 
@@ -328,14 +352,14 @@ async function startBot() {
                 cleanPrompt = 'Halo Frenzz, ada yang bisa dibantu?';
             }
 
-            const senderName = msg.pushName || 'Member';
+            const senderName = msg.key.fromMe ? 'Owner/Admin' : (msg.pushName || 'Member');
             const fullPrompt = `Member bernama "${senderName}" bertanya kepada kamu (Frenzz) di grup: "${cleanPrompt}"`;
 
             await sock.sendPresenceUpdate('composing', remoteJid);
 
             const replyText = await askGroq(fullPrompt);
 
-            await sock.sendMessage(remoteJid, {
+            await replySafe(remoteJid, {
                 text: replyText
             }, { quoted: msg });
 
@@ -345,4 +369,4 @@ async function startBot() {
 }
 
 startBot();
-                
+                    
