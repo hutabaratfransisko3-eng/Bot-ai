@@ -5,7 +5,7 @@ const {
     fetchLatestBaileysVersion
 } = require('@whiskeysockets/baileys');
 const pino = require('pino');
-const qrcode = require('qrcode-terminal');
+const QRCode = require('qrcode');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -15,19 +15,21 @@ const Groq = require('groq-sdk');
 // KONFIGURASI UTAMA (RAILWAY ENV)
 // ==========================================
 const GROQ_API_KEY = process.env.GROQ_API_KEY || 'ISI_API_KEY_GROQ_DISINI';
-// Opsional: Nomor WA Owner (format 628xxx) dipisah koma agar bisa /setgrub walau bukan admin grup
 const OWNER_NUMBERS = (process.env.OWNER_NUMBERS || '')
     .split(',')
     .map(num => num.trim())
     .filter(Boolean);
 
-// Path penyimpanan sesi & database grup (gunakan Railway Volume '/app/auth_info')
 const AUTH_FOLDER = process.env.AUTH_FOLDER || './auth_info';
 const GROUPS_DB_FILE = path.join(AUTH_FOLDER, 'allowed_groups.json');
 
 if (!fs.existsSync(AUTH_FOLDER)) {
     fs.mkdirSync(AUTH_FOLDER, { recursive: true });
 }
+
+// Variabel global untuk menyimpan QR & status koneksi web
+let latestQR = '';
+let isConnected = false;
 
 // ==========================================
 // FUNGSI DATABASE GRUP (/setgrub)
@@ -80,7 +82,6 @@ async function askGroq(prompt) {
                 { role: 'system', content: SYSTEM_INSTRUCTION },
                 { role: 'user', content: prompt }
             ],
-            // Menggunakan Llama 3.3 70B di Groq (gratis, cepat, pintar bahasa Indonesia)
             model: 'llama-3.3-70b-versatile',
             temperature: 0.7,
             max_tokens: 512,
@@ -94,14 +95,57 @@ async function askGroq(prompt) {
 }
 
 // ==========================================
-// SERVER HTTP SEDERHANA (WAJIB UNTUK RAILWAY)
+// SERVER WEB UNTUK SCAN QR & HEALTH CHECK
 // ==========================================
 const PORT = process.env.PORT || 3000;
-http.createServer((req, res) => {
-    res.writeHead(200, { 'Content-Type': 'text/plain' });
-    res.end('Agen AI Frenzz (Groq Powered) Aktif & Berjalan!\n');
+http.createServer(async (req, res) => {
+    if (isConnected) {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(`
+            <div style="font-family:sans-serif; text-align:center; margin-top:60px;">
+                <h2 style="color:#16a34a;">✅ Agen AI Frenzz Sudah Terhubung ke WhatsApp!</h2>
+                <p>Grup aktif terdaftar: <b>${ALLOWED_GROUPS.length} grup</b></p>
+            </div>
+        `);
+    } else if (latestQR) {
+        try {
+            const qrImage = await QRCode.toDataURL(latestQR);
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            res.end(`
+                <html>
+                <head>
+                    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+                    <meta http-equiv="refresh" content="5">
+                    <title>Scan QR - Frenzz Store AI</title>
+                </head>
+                <body style="font-family:sans-serif; text-align:center; background:#111827; color:white; padding:30px;">
+                    <h2>Scan QR Code WhatsApp</h2>
+                    <p style="color:#9ca3af;">Halaman ini otomatis refresh setiap 5 detik</p>
+                    <div style="background:white; display:inline-block; padding:16px; border-radius:12px; margin-top:10px;">
+                        <img src="${qrImage}" width="280" height="280" alt="QR Code WhatsApp" />
+                    </div>
+                    <p style="margin-top:20px; font-size:14px; color:#d1d5db;">Buka WhatsApp &gt; Perangkat Tertaut &gt; Tautkan Perangkat</p>
+                </body>
+                </html>
+            `);
+        } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'text/plain' });
+            res.end('Gagal membuat gambar QR.');
+        }
+    } else {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(`
+            <html>
+            <head><meta http-equiv="refresh" content="3"></head>
+            <body style="font-family:sans-serif; text-align:center; margin-top:60px;">
+                <h3>⏳ Sedang memuat sesi WhatsApp...</h3>
+                <p>Tunggu sebentar, halaman akan refresh otomatis.</p>
+            </body>
+            </html>
+        `);
+    }
 }).listen(PORT, () => {
-    console.log(`[SERVER] Health check berjalan di port ${PORT}`);
+    console.log(`[SERVER] Web QR & Health check berjalan di port ${PORT}`);
 });
 
 // ==========================================
@@ -125,21 +169,24 @@ async function startBot() {
         const { connection, lastDisconnect, qr } = update;
 
         if (qr) {
-            console.log('\n==================================================');
-            console.log('SCAN QR CODE DI BAWAH INI DENGAN WHATSAPP BOT:');
-            console.log('==================================================\n');
-            qrcode.generate(qr, { small: true });
+            latestQR = qr;
+            isConnected = false;
+            console.log('[QR] QR Code baru tersedia! Silakan buka domain Railway kamu di browser untuk scan.');
         }
 
         if (connection === 'close') {
+            isConnected = false;
             const shouldReconnect = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
             console.log('[KONEKSI] Terputus. Reconnect:', shouldReconnect);
             if (shouldReconnect) {
                 setTimeout(startBot, 3000);
             } else {
-                console.log('[KONEKSI] Sesi logout. Hapus folder auth_info dan scan ulang.');
+                latestQR = '';
+                console.log('[KONEKSI] Sesi logout. Hapus isi folder auth_info dan restart.');
             }
         } else if (connection === 'open') {
+            isConnected = true;
+            latestQR = '';
             console.log('[KONEKSI] Agen AI Frenzz (Groq) Berhasil Terhubung ke WhatsApp!');
             console.log('[DB] Grup aktif saat ini:', ALLOWED_GROUPS);
         }
@@ -269,7 +316,6 @@ async function startBot() {
         const isMentioned = mentionedJids.includes(botJid);
         const isRepliedToBot = contextInfo?.participant === botJid;
 
-        // Deteksi jika pesan diawali dengan "Frenzz" (contoh: "Frenzz berapa 1 + 1?")
         const isCalledByName = /^frenzz\b/i.test(trimmedText);
 
         if (isCalledByName || isMentioned || isRepliedToBot) {
@@ -299,3 +345,4 @@ async function startBot() {
 }
 
 startBot();
+                
