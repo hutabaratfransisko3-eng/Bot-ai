@@ -77,22 +77,38 @@ Tugas Utama:
 `;
 
 async function askGroq(prompt) {
-    try {
-        const chatCompletion = await groq.chat.completions.create({
-            messages: [
-                { role: 'system', content: SYSTEM_INSTRUCTION },
-                { role: 'user', content: prompt }
-            ],
-            model: 'llama-3.3-70b-versatile',
-            temperature: 0.7,
-            max_tokens: 512,
-        });
+    const models = [
+        process.env.GROQ_MODEL,
+        'llama-3.1-8b-instant',
+        'meta-llama/llama-4-scout-17b-16e-instruct',
+        'qwen/qwen3-32b',
+        'gemma2-9b-it'
+    ].filter(Boolean);
 
-        return chatCompletion.choices[0]?.message?.content || 'Waduh bre, otak AI lagi kosong nih. Coba tanya lagi ya!';
-    } catch (error) {
-        console.error('Error Groq AI:', error);
-        return 'Waduh bre, sistem Frenzz lagi agak ngelag nih. Coba panggil lagi bentar ya atau langsung tag Admin Frenzz Store!';
+    for (const modelName of models) {
+        try {
+            const chatCompletion = await groq.chat.completions.create({
+                messages: [
+                    { role: 'system', content: SYSTEM_INSTRUCTION },
+                    { role: 'user', content: prompt }
+                ],
+                model: modelName,
+                temperature: 0.7,
+                max_tokens: 512,
+            });
+
+            return chatCompletion.choices[0]?.message?.content || 'Waduh bre, otak AI lagi kosong nih. Coba tanya lagi ya!';
+        } catch (error) {
+            if (error?.status === 404 || error?.error?.error?.code === 'model_not_found') {
+                console.warn(`[GROQ] Model ${modelName} tidak tersedia, mencoba model cadangan...`);
+                continue;
+            }
+            console.error('Error Groq AI:', error);
+            return 'Waduh bre, sistem Frenzz lagi agak ngelag nih. Coba panggil lagi bentar ya atau langsung tag Admin Frenzz Store!';
+        }
     }
+
+    return 'Waduh bre, semua model AI sedang tidak dapat diakses. Cek kembali pengaturan API Key Groq ya!';
 }
 
 // ==========================================
@@ -332,7 +348,6 @@ async function startBot() {
 
         // ------------------------------------------
         // DETEKSI PANGGILAN NAMA "FRENZZ", MENTION, ATAU REPLY
-        // (Sekarang juga merespon jika diketik dari nomor bot itu sendiri!)
         // ------------------------------------------
         const botJid = sock.user.id.split(':')[0] + '@s.whatsapp.net';
         const contextInfo = messageContent.extendedTextMessage?.contextInfo;
@@ -369,4 +384,3 @@ async function startBot() {
 }
 
 startBot();
-                    
