@@ -12,6 +12,17 @@ const path = require('path');
 const Groq = require('groq-sdk');
 
 // ==========================================
+// ANTI-CRASH GLOBAL HANDLER (MENCEGAH RESTART SAAT BAILEYS RETRY ERROR)
+// ==========================================
+process.on('uncaughtException', (err) => {
+    console.error('[ANTI-CRASH] Uncaught Exception:', err?.message || err);
+});
+
+process.on('unhandledRejection', (reason) => {
+    console.error('[ANTI-CRASH] Unhandled Rejection:', reason?.message || reason);
+});
+
+// ==========================================
 // KONFIGURASI UTAMA (RAILWAY ENV)
 // ==========================================
 const GROQ_API_KEY = process.env.GROQ_API_KEY || 'ISI_API_KEY_GROQ_DISINI';
@@ -27,7 +38,6 @@ if (!fs.existsSync(AUTH_FOLDER)) {
     fs.mkdirSync(AUTH_FOLDER, { recursive: true });
 }
 
-// Variabel global untuk QR, status koneksi, dan anti-looping pesan bot
 let latestQR = '';
 let isConnected = false;
 const sentMessageIds = new Set();
@@ -78,11 +88,9 @@ Tugas Utama:
 
 async function askGroq(prompt) {
     try {
-        // 1. Ambil daftar model aktif langsung dari akun Groq kamu
         const modelsResponse = await groq.models.list();
         const allModels = modelsResponse.data || [];
 
-        // 2. Filter hanya model chat teks (abaikan model suara/whisper, tts, & guard)
         const chatModels = allModels
             .map(m => m.id)
             .filter(id =>
@@ -92,17 +100,14 @@ async function askGroq(prompt) {
                 !id.toLowerCase().includes('safeguard')
             );
 
-        // Prioritaskan variabel GROQ_MODEL jika diset, lalu urutkan model populer di atas
         const preferredOrder = [
             process.env.GROQ_MODEL,
             ...chatModels.filter(id => id.includes('llama') || id.includes('qwen') || id.includes('gpt') || id.includes('gemma')),
             ...chatModels
         ].filter(Boolean);
 
-        // Hapus duplikat
         const uniqueModels = [...new Set(preferredOrder)];
 
-        // 3. Coba gunakan model pertama yang berhasil merespon
         for (const modelName of uniqueModels) {
             try {
                 const chatCompletion = await groq.chat.completions.create({
@@ -196,10 +201,12 @@ async function startBot() {
         logger: pino({ level: 'silent' }),
         auth: state,
         browser: ['Frenzz Store AI', 'Chrome', '1.0.0'],
-        syncFullHistory: false
+        syncFullHistory: false,
+        markOnlineOnConnect: false,
+        // Mencegah Baileys mengirim retry request berulang yang memicu Error: bad-request
+        getMessage: async () => undefined
     });
 
-    // Helper kirim pesan agar ID balasan bot tercatat (mencegah bot membalas dirinya sendiri)
     async function replySafe(jid, content, options = {}) {
         const sent = await sock.sendMessage(jid, content, options);
         if (sent?.key?.id) {
@@ -278,7 +285,6 @@ async function startBot() {
         const msg = messages[0];
         if (!msg.message) return;
 
-        // Abaikan jika pesan ini adalah balasan yang baru saja dikirim oleh bot sendiri
         if (msg.key.id && sentMessageIds.has(msg.key.id)) return;
 
         const remoteJid = msg.key.remoteJid;
@@ -301,7 +307,6 @@ async function startBot() {
 
         // ------------------------------------------
         // FITUR /setgrub & /unsetupgrup
-        // (Berjalan baik dari nomor bot sendiri, Admin Grup, maupun Owner)
         // ------------------------------------------
         if (lowerText === '/setgrub' || lowerText === '/unsetupgrup') {
             try {
